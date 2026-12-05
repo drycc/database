@@ -4,7 +4,6 @@
 from contextlib import redirect_stderr
 from dataclasses import dataclass
 from datetime import datetime
-import hashlib
 import io
 import ipaddress
 import json
@@ -22,18 +21,9 @@ from typing import Callable, Mapping, Sequence
 import urllib.request
 
 
-KIND_VERSION = "v0.30.0"
-KIND_DOWNLOAD = (
-    "https://github.com/kubernetes-sigs/kind/releases/download/"
-    f"{KIND_VERSION}/kind-{{platform}}"
-)
-KIND_CHECKSUMS = {
-    "linux-amd64": "517ab7fc89ddeed5fa65abf71530d90648d9638ef0c4cde22c2c11f8097b8889",
-    "linux-arm64": "7ea2de9d2d190022ed4a8a4e3ac0636c8a455e460b9a13ccf19f15d07f4f00eb",
-}
-KIND_NODE_IMAGE = (
-    "kindest/node:v1.34.0@sha256:"
-    "7416a61b42b1662ca6ca89f02028ac133a309a2a30ba309614e8ec94d976dc5a"
+KIND_LATEST_DOWNLOAD = (
+    "https://github.com/kubernetes-sigs/kind/releases/latest/download/"
+    "kind-{platform}"
 )
 # MinIO's former public repositories no longer allow anonymous manifest reads.
 # RustFS provides the required S3 core API; both images were checked by digest.
@@ -391,22 +381,29 @@ class E2EHarness:
             "arm64": "arm64",
         }.get(machine, machine)
         release_platform = f"{system}-{architecture}"
-        if release_platform not in KIND_CHECKSUMS:
-            raise PreflightError(
-                f"No pinned kind {KIND_VERSION} release for {release_platform}; "
-                "install kind on this host or use a supported Linux architecture"
-            )
 
         destination = self.config.bin_directory / "kind"
-        url = KIND_DOWNLOAD.format(platform=release_platform)
-        self.downloader(url, destination)
-        digest = hashlib.sha256(destination.read_bytes()).hexdigest()
-        if digest != KIND_CHECKSUMS[release_platform]:
+        url = KIND_LATEST_DOWNLOAD.format(platform=release_platform)
+        try:
+            self.downloader(url, destination)
+            destination.chmod(0o700)
+        except OSError as error:
             raise PreflightError(
-                f"Checksum mismatch for pinned kind {KIND_VERSION}; download rejected"
-            )
-        destination.chmod(0o700)
+                f"Unable to download kind from {url}: {error}"
+            ) from error
         return str(destination)
+
+    @staticmethod
+    def _parse_kind_version(output: str) -> str:
+        match = re.match(
+            r"^kind (?:version )?(v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?)(?:\s|$)",
+            output.strip(),
+        )
+        if match is None:
+            raise PreflightError(
+                f"kind reported a malformed version: {output.strip()!r}"
+            )
+        return match.group(1)
 
     def preflight(self) -> None:
         """Validate every prerequisite before cluster creation or image build."""
@@ -434,14 +431,7 @@ class E2EHarness:
         self._run([self._tools["podman"], "version", "--format", "{{.Client.Version}}"])
         self._run([self._tools["make"], "--version"])
         kind_version = self._run([self._tools["kind"], "version"]).stdout.strip()
-        if re.match(
-            rf"^kind (?:version )?{re.escape(KIND_VERSION)}(?:\s|$)", kind_version
-        ) is None:
-            raise PreflightError(
-                f"The pinned kind {KIND_VERSION} release is required; "
-                "the selected host kind has a different or malformed version"
-            )
-        self.resolved_versions["kind"] = KIND_VERSION
+        self.resolved_versions["kind"] = self._parse_kind_version(kind_version)
 
         rootless = self._run(
             [
@@ -532,17 +522,27 @@ class E2EHarness:
                 "cluster",
                 "--name",
                 self.config.cluster_name,
-                "--image",
-                KIND_NODE_IMAGE,
                 "--wait",
                 "5m",
             ],
             timeout=KIND_CREATE_TIMEOUT,
         )
-        self.resolved_versions.update(
-            kind=KIND_VERSION,
-            node_image=KIND_NODE_IMAGE,
-        )
+        node = f"{self.config.cluster_name}-control-plane"
+        node_image = self._run(
+            [
+                self._tools["podman"],
+                "inspect",
+                "--format",
+                "{{.Config.Image}}",
+                node,
+            ]
+        ).stdout.strip()
+        if not node_image:
+            raise RuntimeError(
+                "Unable to record the node image selected for the owned "
+                f"control-plane container {node}"
+            )
+        self.resolved_versions["node_image"] = node_image
 
     def _validated_e2e_image(self, image: str) -> str:
         expected_tag = f"e2e-{self.config.commit}-{self.config.pid}"

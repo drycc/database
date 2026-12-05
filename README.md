@@ -38,7 +38,7 @@ make test-unit
 
 ### kind WAL-G end-to-end lifecycle
 
-The dedicated `test-e2e` target is separate from `make test` and `make test-unit`. It requires Python 3, GNU Make, GNU `timeout` (coreutils), `kubectl`, Helm, and Podman with cgroup v2 support on a Linux host suitable for a disposable kind cluster. The Make target checks for GNU `timeout` before starting the harness. `CODENAME` and `DEV_REGISTRY` must both be set. If `kind` is absent, the harness downloads the pinned release into that run's temporary `bin/` directory; it does not install or replace host tools. No registry publication credentials are used.
+The dedicated `test-e2e` target is separate from `make test` and `make test-unit`. It requires Python 3, GNU Make, GNU `timeout` (coreutils), `kubectl`, Helm, and Podman with cgroup v2 support on a Linux host suitable for a disposable kind cluster. The Make target checks for GNU `timeout` before starting the harness. `CODENAME` and `DEV_REGISTRY` must both be set. A host-provided `kind` is authoritative and used as-is regardless of its version; only when `kind` is absent does the harness download the latest release matching the storage E2E environment into that run's temporary `bin/` directory. The cluster uses kind's default node image, and the run records the actual kind version plus the node image selected for the owned control-plane container. The harness never installs or replaces host tools. No registry publication credentials are used.
 
 ```console
 export CODENAME=bookworm

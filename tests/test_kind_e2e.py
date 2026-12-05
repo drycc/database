@@ -8,7 +8,6 @@ network, or modify host-installed tools.
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 from dataclasses import FrozenInstanceError, replace
 from datetime import datetime, timezone
-import hashlib
 import io
 import json
 import os
@@ -36,8 +35,11 @@ tool = Path(sys.argv[0]).name
 args = sys.argv[1:]
 log = os.environ.get("FAKE_LOG")
 if log:
+    record = {"tool": tool, "args": args}
+    if os.environ.get("FAKE_LOG_EXECUTABLE"):
+        record["executable"] = sys.argv[0]
     with open(log, "a", encoding="utf-8") as stream:
-        stream.write(json.dumps({"tool": tool, "args": args}) + "\n")
+        stream.write(json.dumps(record) + "\n")
 if os.environ.get("FAKE_FAIL_TOOL") == tool:
     print("password=" + os.environ.get("CODENAME", "missing"))
     print("token=" + os.environ.get("DEV_REGISTRY", "missing"), file=sys.stderr)
@@ -61,7 +63,7 @@ if tool == "kubectl" and os.environ.get("FAKE_DIAGNOSTIC_FAIL") and (
 if tool == "kind" and args[:2] == ["get", "clusters"]:
     print(os.environ.get("FAKE_KIND_CLUSTERS", ""))
 elif tool == "kind" and args[:1] == ["version"]:
-    print(os.environ.get("FAKE_KIND_VERSION", "kind v0.30.0"))
+    print(os.environ.get("FAKE_KIND_VERSION", "kind v0.31.0"))
 elif tool == "podman" and args[:1] == ["info"]:
     if "CgroupsVersion" in args[-1]:
         print("v2")
@@ -396,30 +398,27 @@ class HarnessTests(unittest.TestCase):
                 self._assert_no_cluster_or_build_mutation()
                 self.assertEqual(list(self.work_root.iterdir()), [])
 
-    def test_absent_kind_bootstraps_only_the_pinned_run_local_binary(self):
+    def test_absent_kind_downloads_latest_and_uses_the_run_local_binary(self):
         (self.fake_bin / "kind").unlink()
         downloads = []
+        environ = dict(self.environ)
+        environ["FAKE_KIND_VERSION"] = "kind v0.31.0"
+        environ["FAKE_LOG_EXECUTABLE"] = "1"
 
         def download(url, destination):
             downloads.append((url, destination))
             destination.write_text(FAKE_TOOL, encoding="utf-8")
 
-        checksum = hashlib.sha256(FAKE_TOOL.encode()).hexdigest()
         config = self._config()
         harness = kind_e2e.E2EHarness(
-            config, environ=self.environ, downloader=download
+            config, environ=environ, downloader=download
         )
         try:
             with mock.patch.object(kind_e2e.platform, "system", return_value="Linux"):
                 with mock.patch.object(
                     kind_e2e.platform, "machine", return_value="x86_64"
                 ):
-                    with mock.patch.object(
-                        kind_e2e,
-                        "KIND_CHECKSUMS",
-                        {"linux-amd64": checksum},
-                    ):
-                        harness.preflight()
+                    harness.preflight()
             installed = config.bin_directory / "kind"
             self.assertTrue(installed.is_file())
             self.assertTrue(os.access(installed, os.X_OK))
@@ -427,30 +426,35 @@ class HarnessTests(unittest.TestCase):
                 downloads,
                 [
                     (
-                        "https://github.com/kubernetes-sigs/kind/releases/download/"
-                        "v0.30.0/kind-linux-amd64",
+                        "https://github.com/kubernetes-sigs/kind/releases/"
+                        "latest/download/kind-linux-amd64",
                         installed,
                     )
                 ],
             )
+            self.assertEqual(harness.resolved_versions["kind"], "v0.31.0")
+            version_calls = [
+                call
+                for call in self._calls()
+                if call["tool"] == "kind" and call["args"][:1] == ["version"]
+            ]
+            self.assertEqual(len(version_calls), 1)
+            self.assertEqual(version_calls[0]["executable"], str(installed))
             self.assertFalse((self.fake_bin / "kind").exists())
             self._assert_no_cluster_or_build_mutation()
         finally:
             harness.cleanup()
         self.assertFalse(config.work_directory.exists())
 
-    def test_mismatched_kind_download_is_rejected_before_execution(self):
+    def test_kind_bootstrap_download_failure_is_fatal(self):
         (self.fake_bin / "kind").unlink()
-        unrelated = self.work_root / "unrelated-work"
-        unrelated.mkdir()
-        (unrelated / "keep.txt").write_text("keep", encoding="utf-8")
         config = self._config()
+
+        def fail_download(_url, _destination):
+            raise OSError("network unavailable")
+
         harness = kind_e2e.E2EHarness(
-            config,
-            environ=self.environ,
-            downloader=lambda _url, destination: destination.write_text(
-                "not the pinned kind binary", encoding="utf-8"
-            ),
+            config, environ=self.environ, downloader=fail_download
         )
         try:
             with mock.patch.object(kind_e2e.platform, "system", return_value="Linux"):
@@ -458,7 +462,7 @@ class HarnessTests(unittest.TestCase):
                     kind_e2e.platform, "machine", return_value="x86_64"
                 ):
                     with self.assertRaisesRegex(
-                        kind_e2e.PreflightError, "Checksum mismatch"
+                        kind_e2e.PreflightError, "download kind"
                     ):
                         harness.preflight()
         finally:
@@ -467,7 +471,54 @@ class HarnessTests(unittest.TestCase):
         self.assertEqual(self._calls(), [])
         self.assertFalse((self.fake_bin / "kind").exists())
         self.assertFalse(config.work_directory.exists())
-        self.assertEqual((unrelated / "keep.txt").read_text(), "keep")
+        self._assert_no_cluster_or_build_mutation()
+
+    def test_host_kind_different_version_is_authoritative_without_download(self):
+        downloads = []
+        environ = dict(self.environ)
+        environ["FAKE_KIND_VERSION"] = "kind v0.29.0"
+        environ["FAKE_LOG_EXECUTABLE"] = "1"
+        config = self._config()
+        harness = kind_e2e.E2EHarness(
+            config,
+            environ=environ,
+            downloader=lambda url, destination: downloads.append(
+                (url, destination)
+            ),
+        )
+        try:
+            harness.preflight()
+        finally:
+            harness.cleanup()
+
+        self.assertEqual(downloads, [])
+        self.assertEqual(harness.resolved_versions["kind"], "v0.29.0")
+        version_calls = [
+            call
+            for call in self._calls()
+            if call["tool"] == "kind" and call["args"][:1] == ["version"]
+        ]
+        self.assertEqual(len(version_calls), 1)
+        self.assertEqual(
+            version_calls[0]["executable"], str(self.fake_bin / "kind")
+        )
+        self.assertTrue((self.fake_bin / "kind").exists())
+        self.assertFalse(config.work_directory.exists())
+        self._assert_no_cluster_or_build_mutation()
+
+    def test_malformed_host_kind_version_fails_clearly(self):
+        config = self._config()
+        harness = kind_e2e.E2EHarness(
+            config,
+            environ=dict(self.environ, FAKE_KIND_VERSION="kind not-a-version"),
+        )
+        try:
+            with self.assertRaisesRegex(kind_e2e.PreflightError, "malformed"):
+                harness.preflight()
+        finally:
+            harness.cleanup()
+
+        self.assertFalse(config.work_directory.exists())
         self._assert_no_cluster_or_build_mutation()
 
     def test_preexisting_owned_cluster_name_is_refused_and_never_deleted(self):
@@ -644,11 +695,18 @@ class HarnessTests(unittest.TestCase):
                     self.assertEqual(deletes, [])
                 self.assertEqual(list(self.work_root.iterdir()), [])
 
-    def test_unpinned_host_kind_is_rejected_before_mutation(self):
-        result, _, error = self._run_main(FAKE_KIND_VERSION="kind v0.29.0")
+    def test_host_kind_v0_29_0_succeeds_and_records_the_actual_version(self):
+        config = self._config()
+        harness = kind_e2e.E2EHarness(
+            config,
+            environ=dict(self.environ, FAKE_KIND_VERSION="kind v0.29.0"),
+        )
+        try:
+            harness.preflight()
+        finally:
+            harness.cleanup()
 
-        self.assertNotEqual(result, 0)
-        self.assertIn("pinned kind", error.lower())
+        self.assertEqual(harness.resolved_versions["kind"], "v0.29.0")
         self._assert_no_cluster_or_build_mutation()
         self.assertEqual(list(self.work_root.iterdir()), [])
 
@@ -1021,6 +1079,8 @@ class SourceScenario:
         self.chart_dependency_build_error = None
         self.chart_dependency_builds = []
         self.crictl_output = None
+        self.node_image_output = "kindest/node:v1.33.1\n"
+        self.node_image_error = None
         self.dependency_failures = {}
         self.dependency_host_image_ids = {
             kind_e2e.S3_SERVER_IMAGE: "1" * 64,
@@ -1040,6 +1100,7 @@ class SourceScenario:
         self.harness._tools = {
             name: name for name in ("kubectl", "helm", "podman", "kind", "make")
         }
+        self.harness.resolved_versions["kind"] = "v0.29.0"
 
     @staticmethod
     def backup_record(name):
@@ -1153,6 +1214,10 @@ class SourceScenario:
             entrypoint = action[action.index("--entrypoint") + 1]
             executable = action[-2] if entrypoint == "init-stack" else entrypoint
             return self.image_outputs[executable]
+        if tool == "podman" and action[:1] == ["inspect"]:
+            if self.node_image_error is not None:
+                return self.node_image_error
+            return self.node_image_output
         if tool == "podman" and action[:1] == ["pull"]:
             image = action[-1]
             return self.dependency_failures.get(("pull", image), "")
@@ -1519,8 +1584,33 @@ class SourceBackupOrchestrationTests(unittest.TestCase):
             ],
         )
         create = next(call for call in calls if call["args"][:3] == ["kind", "create", "cluster"])
-        self.assertIn(scenario.config.cluster_name, create["args"])
-        self.assertIn(kind_e2e.KIND_NODE_IMAGE, create["args"])
+        self.assertEqual(
+            create["args"],
+            [
+                "kind",
+                "create",
+                "cluster",
+                "--name",
+                scenario.config.cluster_name,
+                "--wait",
+                "5m",
+            ],
+        )
+        self.assertNotIn("--image", create["args"])
+        node_image = next(
+            call for call in calls if call["args"][:2] == ["podman", "inspect"]
+        )
+        self.assertEqual(
+            node_image["args"],
+            [
+                "podman",
+                "inspect",
+                "--format",
+                "{{.Config.Image}}",
+                f"{scenario.config.cluster_name}-control-plane",
+            ],
+        )
+        self.assertLess(calls.index(create), calls.index(node_image))
         load = next(call for call in calls if call["args"][:3] == ["kind", "load", "image-archive"])
         self.assertEqual(
             load["args"],
@@ -1559,14 +1649,31 @@ class SourceBackupOrchestrationTests(unittest.TestCase):
         )
         self.assertTrue(scenario.config.archive_path.stat().st_size > 0)
         self.assertTrue(scenario.harness._cluster_created)
-        self.assertEqual(scenario.harness.resolved_versions["kind"], kind_e2e.KIND_VERSION)
+        self.assertEqual(scenario.harness.resolved_versions["kind"], "v0.29.0")
         self.assertEqual(
-            scenario.harness.resolved_versions["node_image"], kind_e2e.KIND_NODE_IMAGE
+            scenario.harness.resolved_versions["node_image"],
+            scenario.node_image_output.strip(),
         )
         self.assertEqual(scenario.harness.image_versions["postgres"], "18.6")
         self.assertEqual(scenario.harness.image_versions["patroni"], "4.1.5")
         self.assertEqual(scenario.harness.image_versions["wal-g"], "3.0.11")
         self.assertTrue(all(call["env"]["KIND_EXPERIMENTAL_PROVIDER"] == "podman" for call in calls))
+
+    def test_missing_node_image_evidence_from_the_owned_container_is_fatal(self):
+        scenario = self.scenario()
+        scenario.node_image_output = " \n"
+
+        with self.assertRaisesRegex(RuntimeError, "node image"):
+            scenario.harness.build_and_load_image()
+
+        self.assertTrue(scenario.harness._cluster_created)
+        self.assertNotIn("node_image", scenario.harness.resolved_versions)
+        self.assertFalse(
+            any(
+                call["args"][:3] == ["kind", "load", "image-archive"]
+                for call in scenario.runner.calls
+            )
+        )
 
     def test_kind_unpacker_failure_uses_local_ctr_fallback_with_archive_stdin(self):
         scenario = self.scenario()
@@ -5180,9 +5287,9 @@ class FinalOrchestrationTests(unittest.TestCase):
         def record(name, *args):
             events.append((name, args))
             if name == "preflight":
-                harness.resolved_versions["kind"] = kind_e2e.KIND_VERSION
+                harness.resolved_versions["kind"] = "v0.29.0"
             elif name == "build_and_load_image":
-                harness.resolved_versions["node_image"] = kind_e2e.KIND_NODE_IMAGE
+                harness.resolved_versions["node_image"] = "kindest/node:v1.33.1"
                 harness.image_versions.update(
                     postgres="18.6", patroni="4.1.5", **{"wal-g": "3.0.11"}
                 )

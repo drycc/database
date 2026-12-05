@@ -35,7 +35,7 @@ The user approved the recommended core scope: real base backup, isolated latest 
 
 - `.woodpecker/test-linux.yml` currently runs `make test` on linux/amd64 and linux/arm64. `.woodpecker/build-linux.yml` publishes after `test-linux`.
 - Exec workflows use host binaries; `image: bash` does not isolate or supply tools. Checked-in provisioning includes Podman, kubectl and Helm but does not prove kind installation.
-- The user states that Woodpecker provides kind. The test must still check `kind`, `kubectl`, `helm`, `podman`, and required inputs before creating resources. If kind is absent, bootstrap a pinned kind release into the per-run temporary directory rather than modifying the host.
+- The user states that Woodpecker provides kind. A host-provided `kind` is authoritative and used as-is for any valid version; its parsed version is recorded. The test must still check `kind`, `kubectl`, `helm`, `podman`, and required inputs before creating resources. If kind is absent, download the latest kind release matching the storage E2E environment into the per-run temporary directory rather than modifying the host. The cluster uses kind's default node image; record the actual kind version and the node image of the owned control-plane container.
 - `KIND_EXPERIMENTAL_PROVIDER=podman` selects the supported kind Podman provider. Rootless/cgroup prerequisites must produce a clear preflight failure.
 - Build the image with the existing Make/Podman interface and a unique immutable E2E tag. Export with `podman save --format docker-archive`, then try `kind load image-archive` so no registry push is required. Only its specific ctr `no unpack platforms defined` unpacker failure may use the local-import fallback below; after either load path, `crictl images` on the owned node must show the exact repository:tag.
 - The chart's production image defaults remain unchanged; only the E2E Helm values select the unique loaded image and `IfNotPresent` pull policy.
@@ -86,7 +86,7 @@ Never use a blanket `kind delete clusters`, broad `podman rm`, namespace prefix 
 
 ### 3. Storage and source cluster
 
-1. Create the kind cluster with a pinned compatible node image and wait for readiness.
+1. Create the kind cluster with kind's default node image and wait for readiness, then record the node image from the owned control-plane container.
 2. On the host, pull the exact digest-pinned S3 server/client images, inspect their config image IDs, explicitly apply their exact `repository:tag` names, and save/load separate run-owned tag-based archives with the existing narrow fallback. Require exact-tag `crictl inspecti` evidence and CRI/host config-ID equality; do not require the original repoDigest after import because the archive format does not preserve it. Any failure stops before storage creation.
 3. Deploy the exact-tag S3 server/client resources in a unique storage namespace with `IfNotPresent`. Use generated test-only credentials and an emptyDir-backed server because the whole cluster is disposable.
 4. Wait for S3 readiness and explicitly create the test bucket. Verify an empty repository before the source deployment.
@@ -192,4 +192,4 @@ After implementation:
 
 ## Builder decisions left open
 
-The implementation may choose exact pinned kind/node/S3 image versions after checking compatibility and registry availability. It may split the Python harness into focused helper modules if needed for readability, but it must preserve the standalone entry point, standard-library orchestration, unique resource ownership and all scenario assertions. Any scope expansion into the excluded failure-injection scenarios requires a separate approved design.
+The implementation may choose exact pinned S3 server/client image versions after checking compatibility and registry availability; kind and its node image follow the host/storage environment rather than a pinned pair. It may split the Python harness into focused helper modules if needed for readability, but it must preserve the standalone entry point, standard-library orchestration, unique resource ownership and all scenario assertions. Any scope expansion into the excluded failure-injection scenarios requires a separate approved design.
