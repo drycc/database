@@ -122,12 +122,21 @@ exit 23
             "pip stderr must remain visible when an installation fails",
         )
 
-    def test_postgresql_version_remains_18_6(self):
+    def test_postgresql_version_is_a_build_arg_with_18_6_default(self):
         source = DOCKERFILE.read_text(encoding="utf-8")
 
-        self.assertIn("PG_MAJOR=18", source)
-        self.assertIn("PG_MINOR=6", source)
+        self.assertIn('ARG PG_MAJOR="18"', source)
+        self.assertIn('ARG PG_MINOR="6"', source)
+        self.assertIn('PG_MAJOR="${PG_MAJOR}"', source)
+        self.assertIn('PG_MINOR="${PG_MINOR}"', source)
         self.assertIn("install-stack postgresql $PG_MAJOR.$PG_MINOR", _main_run())
+
+    def test_optional_preloaded_stack_cache_supports_offline_upgrade_e2e(self):
+        source = DOCKERFILE.read_text(encoding="utf-8")
+
+        self.assertIn('ARG PRELOAD_STACK_VERSION=""', source)
+        self.assertIn("/tmp/drycc/stack/cache", source)
+        self.assertIn("postgresql-${PRELOAD_STACK_VERSION}", source)
 
     def test_walg_is_installed_at_fixed_version(self):
         source = DOCKERFILE.read_text(encoding="utf-8")

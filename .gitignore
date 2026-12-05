@@ -3,3 +3,4 @@ contrib/ci/tmp
 charts/database/Chart.lock
 charts/database/charts/
 .omagents/
+__pycache__/

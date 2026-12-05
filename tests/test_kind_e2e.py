@@ -140,6 +140,50 @@ class WoodpeckerContractTests(unittest.TestCase):
         self.assertNotIn("podman build", e2e.stdout)
         self.assertNotIn("kind_e2e.py", regular.stdout)
 
+    def test_make_major_upgrade_e2e_target_is_separate(self):
+        upgrade = subprocess.run(
+            ["make", "-n", "test-e2e-upgrade"],
+            cwd=ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        regular = subprocess.run(
+            ["make", "-n", "test-e2e"],
+            cwd=ROOT,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        harness = (ROOT / "tests" / "kind_pg_upgrade_e2e.py").read_text(
+            encoding="utf-8"
+        )
+        makefile = (ROOT / "Makefile").read_text(encoding="utf-8")
+
+        self.assertIn("tests/kind_pg_upgrade_e2e.py", upgrade.stdout)
+        self.assertIn("E2E_UPGRADE_TIMEOUT ?= 60m", makefile)
+        self.assertNotIn("kind_pg_upgrade_e2e.py", regular.stdout)
+        self.assertIn('"PG_MAJOR=19"', harness)
+        self.assertIn('"PG_MINOR=0"', harness)
+        self.assertIn('"PRELOAD_STACK_VERSION=18.6"', harness)
+
+    def test_major_upgrade_e2e_entrypoint_imports_the_shared_harness(self):
+        environment = dict(os.environ)
+        environment.pop("CODENAME", None)
+        environment.pop("DEV_REGISTRY", None)
+        result = subprocess.run(
+            [sys.executable, "tests/kind_pg_upgrade_e2e.py"],
+            cwd=ROOT,
+            env=environment,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        combined = result.stdout + result.stderr
+
+        self.assertNotIn("ModuleNotFoundError", combined)
+        self.assertIn("Missing required environment variables", combined)
+
     def _run_fake_timeout_make(self, overrides=(), timeout_version=None):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)

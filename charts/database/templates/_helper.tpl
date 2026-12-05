@@ -10,7 +10,7 @@ database
 {{- if .Values.walG.prefix -}}
 {{- .Values.walG.prefix -}}
 {{- else -}}
-s3://{{ include "database.storageBucket" . }}/{{ .Release.Namespace }}/drycc-database/pg18
+s3://{{ include "database.storageBucket" . }}/{{ .Release.Namespace }}/drycc-database/pg{{ .Values.postgres.majorVersion }}
 {{- end -}}
 {{- end -}}
 
@@ -124,6 +124,33 @@ s3://{{ include "database.storageBucket" . }}/{{ .Release.Namespace }}/drycc-dat
 {{- end -}}
 {{- end -}}
 
+{{- define "database.validateUpgrade" -}}
+{{- $major := .Values.postgres.majorVersion | toString -}}
+{{- if not (regexMatch "^[1-9][0-9]*$" $major) -}}
+{{- fail "postgres.majorVersion must be a positive integer" -}}
+{{- end -}}
+{{- if .Values.upgrade.enabled -}}
+{{- if not .Values.persistence.enabled -}}
+{{- fail "persistence.enabled must be true when upgrade.enabled=true" -}}
+{{- end -}}
+{{- if not .Values.upgrade.sourceMinor -}}
+{{- fail "upgrade.sourceMinor must name the source image PostgreSQL minor when upgrade.enabled=true" -}}
+{{- end -}}
+{{- if not (regexMatch "^[0-9]+$" (.Values.upgrade.sourceMinor | toString)) -}}
+{{- fail "upgrade.sourceMinor must be numeric" -}}
+{{- end -}}
+{{- if not (.Values.upgrade.primaryPVC | trim) -}}
+{{- fail "upgrade.primaryPVC must name the primary database PVC when upgrade.enabled=true" -}}
+{{- end -}}
+{{- if not (has (.Values.upgrade.method | toString) (list "link" "copy" "clone")) -}}
+{{- fail "upgrade.method must be one of link, copy, or clone" -}}
+{{- end -}}
+{{- if lt (int .Values.upgrade.activeDeadlineSeconds) 1 -}}
+{{- fail "upgrade.activeDeadlineSeconds must be positive" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "database.validateWalg" -}}
 {{- if .Values.walG.restore.enabled -}}
 {{- if not .Values.walG.enabled -}}
@@ -226,6 +253,8 @@ env:
   value: "5432"
 - name: PGDATABASE
   value: "postgres"
+- name: EXPECTED_PG_MAJOR
+  value: "{{ .Values.postgres.majorVersion }}"
 {{ include "database.walgEnvs" . }}
 {{- end }}
 
@@ -240,6 +269,8 @@ env:
 {{- end }}
 - name: PGCTLTIMEOUT
   value: "{{.Values.timeout}}"
+- name: EXPECTED_PG_MAJOR
+  value: "{{ .Values.postgres.majorVersion }}"
 - name: PATRONI_KUBERNETES_POD_IP
   valueFrom:
     fieldRef:

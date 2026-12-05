@@ -319,6 +319,7 @@ class E2EHarness:
         self._source_installed = False
         self._source_seeded = False
         self._source_image: str | None = None
+        self._expected_pg_major = 18
         self._source_prefix: str | None = None
         self._prepared_chart_path: Path | None = None
         self._primary_pod: str | None = None
@@ -1164,6 +1165,10 @@ class E2EHarness:
             "imageTag": self.config.image_tag,
             "imagePullPolicy": "IfNotPresent",
             "replicas": 2,
+            "postgres": {
+                "majorVersion": 18,
+                "minorVersion": 6,
+            },
             "persistence": {
                 "enabled": True,
                 "size": "1Gi",
@@ -1701,13 +1706,16 @@ SQL
         if not name.startswith("base_"):
             raise RuntimeError("New WAL-G backup has an invalid base-backup name")
         pg_version = backup.get("pg_version")
+        version_lower = self._expected_pg_major * 10000
+        version_upper = version_lower + 10000
         if (
             not isinstance(pg_version, int)
             or isinstance(pg_version, bool)
-            or not 180000 <= pg_version < 190000
+            or not version_lower <= pg_version < version_upper
         ):
             raise RuntimeError(
-                "New WAL-G backup must have numeric PostgreSQL major 18 pg_version"
+                "New WAL-G backup must have numeric PostgreSQL major "
+                f"{self._expected_pg_major} pg_version"
             )
         finish = backup.get("finish_time")
         if not isinstance(finish, str) or not finish.strip():
@@ -3770,6 +3778,23 @@ exec wal-g "$@"
                             ],
                         )
                     )
+                    if "pg-upgrade" in pod:
+                        for container in ("prepare-old", "upgrade"):
+                            commands.append(
+                                (
+                                    f"{container} logs for {pod} in {namespace}",
+                                    [
+                                        self._tools["kubectl"],
+                                        "logs",
+                                        pod,
+                                        "--namespace",
+                                        namespace,
+                                        "--container",
+                                        container,
+                                        "--tail=200",
+                                    ],
+                                )
+                            )
 
         sections: list[str] = []
         remaining = DIAGNOSTIC_TOTAL_LIMIT

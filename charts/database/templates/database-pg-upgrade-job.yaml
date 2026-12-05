@@ -1,0 +1,80 @@
+{{- if .Values.upgrade.enabled }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: drycc-database-pg-upgrade-{{ .Release.Revision }}
+  labels:
+    heritage: drycc
+    app: drycc-database
+    job-role: major-upgrade
+    database.drycc.cc/postgres-major: "{{ .Values.postgres.majorVersion }}"
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: {{ .Values.upgrade.activeDeadlineSeconds }}
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app: drycc-database
+        job-role: major-upgrade
+        database.drycc.cc/postgres-major: "{{ .Values.postgres.majorVersion }}"
+    spec:
+      restartPolicy: Never
+      serviceAccountName: drycc-database
+      securityContext:
+        fsGroup: 1000
+      initContainers:
+      - name: prepare-old
+        image: {{ .Values.imageRegistry }}/{{ .Values.imageOrg }}/database:{{ .Values.imageTag }}
+        imagePullPolicy: {{ .Values.imagePullPolicy }}
+        command:
+        - init-stack
+        - /usr/share/scripts/pg-upgrade/prepare.sh
+        env:
+        - name: PGDATA_ROOT
+          value: /data
+        - name: TARGET_PG_MAJOR
+          value: "{{ .Values.postgres.majorVersion }}"
+        - name: SOURCE_PG_MINOR
+          value: "{{ .Values.upgrade.sourceMinor }}"
+        - name: OLD_INSTALL_DIR
+          value: /upgrade/old
+        volumeMounts:
+        - name: data
+          mountPath: /data
+        - name: old-install
+          mountPath: /upgrade
+        securityContext:
+          runAsUser: 0
+          runAsGroup: 0
+      containers:
+      - name: upgrade
+        image: {{ .Values.imageRegistry }}/{{ .Values.imageOrg }}/database:{{ .Values.imageTag }}
+        imagePullPolicy: {{ .Values.imagePullPolicy }}
+        command:
+        - init-stack
+        - /usr/share/scripts/pg-upgrade/run.sh
+        env:
+        - name: PGDATA_ROOT
+          value: /data
+        - name: TARGET_PG_MAJOR
+          value: "{{ .Values.postgres.majorVersion }}"
+        - name: OLD_INSTALL_DIR
+          value: /upgrade/old
+        - name: PG_UPGRADE_METHOD
+          value: "{{ .Values.upgrade.method }}"
+        volumeMounts:
+        - name: data
+          mountPath: /data
+        - name: old-install
+          mountPath: /upgrade
+        securityContext:
+          runAsUser: 1000
+          runAsGroup: 1000
+      volumes:
+      - name: data
+        persistentVolumeClaim:
+          claimName: {{ .Values.upgrade.primaryPVC | quote }}
+      - name: old-install
+        emptyDir: {}
+{{- end }}

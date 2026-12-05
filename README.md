@@ -62,7 +62,14 @@ A successful run prints a sanitized JSON evidence record containing per-scenario
 
 The kind timings are diagnostic only, not production capacity measurements. This first gate does **not** inject primary disk loss, force the `basebackup` fallback, interrupt object storage, exercise conditional-write or duplicate-backup conflicts, test `backup_reservations/` lifecycle behavior, or measure production performance. Those remain separate operational acceptance drills.
 
-Unit and orchestration tests use fake external boundaries and create no real cluster, image, or storage. Their success is implementation evidence, **not real E2E evidence**. Real E2E evidence requires a recorded successful `make test-e2e` run with valid inputs on a compatible host, or the Woodpecker `e2e-linux` workflow, including owned-resource cleanup.
+The separate `make test-e2e-upgrade` target builds a PG18 source image and a
+PG19 target image, seeds a source cluster, runs the offline major-upgrade Job,
+and verifies the upgraded server, replica re-clone, business data, and a new
+WAL-G backup. It uses the same kind/Podman prerequisites and has its own
+`E2E_UPGRADE_TIMEOUT` (default 60 minutes). It is intentionally separate from
+`make test-e2e` so a normal recovery run does not require two image builds.
+
+Unit and orchestration tests use fake external boundaries and create no real cluster, image, or storage. Their success is implementation evidence, **not real E2E evidence**. Real E2E evidence requires a recorded successful `make test-e2e` or `make test-e2e-upgrade` run with valid inputs on a compatible host, or the Woodpecker `e2e-linux` workflow, including owned-resource cleanup.
 
 For changes that require cluster-level verification, include the integration or manual test steps and their results in your pull request.
 
@@ -73,6 +80,7 @@ Finally, we encourage you to [dogfood](https://en.wikipedia.org/wiki/Eating_your
 This project has a [Makefile](https://github.com/drycc/database/blob/main/Makefile) that makes these tasks significantly easier. It uses the following build variables:
 
 * `CODENAME` - The Drycc base image codename. Set this to a valid codename before building; the Makefile passes it to Podman as a build argument.
+* `PG_MAJOR` / `PG_MINOR` - The PostgreSQL major and minor versions baked into the image. They default to `18` and `6` and are passed to Podman as build arguments.
 * `DEV_REGISTRY` - The registry for development tooling. When `DRYCC_REGISTRY` is unset, the Makefile also uses this as the image registry.
 * `DRYCC_REGISTRY` - A Container registry that you have push access to and your Kubernetes cluster can pull from. Do not include a trailing `/`; the Makefile supplies the separator between the registry and the rest of the image path.
 * `IMAGE_PREFIX` - The organization in the Container repository. This defaults to `drycc`, but if you don't have access to that organization, set this to one you have push access to.
@@ -93,6 +101,29 @@ Note that you'll have to push your image to a Container repository (`make podman
 ## Database Operations
 
 Use the [WAL-G backup, restore, and migration runbook](docs/wal-g-backup-restore.md) for repository inspection, legacy migration, isolated full restore/PITR, and member or storage outage procedures. Its command review and static checks are not recovery evidence; complete the required real recovery drills before claiming production recoverability.
+
+### PostgreSQL major version upgrade
+
+A major upgrade is triggered by the image's `PG_MAJOR` being newer than the
+existing PGDATA major in `/data/<major>/PG_VERSION`. The entrypoint refuses to
+start the new image against old data so Patroni cannot create an empty cluster.
+
+Use the [PostgreSQL major upgrade runbook](docs/postgres-major-upgrade.md) for
+the complete procedure. The short version is:
+
+1. Take and verify a WAL-G full backup.
+2. Move the Patroni leader to ordinal 0.
+3. Scale the StatefulSet to zero.
+4. Set `upgrade.enabled=true` and `upgrade.sourceMinor` with the new image.
+   The chart keeps the StatefulSet at zero and creates an upgrade Job on the
+   primary PVC.
+5. After the Job succeeds, clear Patroni DCS, delete replica PVCs, and set
+   `upgrade.enabled=false` with the new image.
+6. Verify the new major, replication, a new backup, and run `ANALYZE`.
+
+Do not change `CODENAME` while upgrading PostgreSQL. `pg_upgrade --link` makes
+the old data directory unsafe once the new primary starts; use
+`upgrade.method=copy` or `clone` when a post-start rollback is required.
 
 Before the first upgrade of each existing release to a chart that manages `drycc-database-config`, follow the [Patroni config Service adoption guide](docs/patroni-config-service-migration.md). The executable procedure validates the Patroni-created Service, backs it up, and assigns ownership only to the actual Helm release; do not adopt an unvalidated resource or run the chart upgrade when adoption fails.
 

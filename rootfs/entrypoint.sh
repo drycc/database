@@ -6,6 +6,28 @@ if [[ $UID -ge 10000 ]]; then
     rm /tmp/passwd
 fi
 
+if [[ -n "${PG_MAJOR:-}" ]]; then
+    if [[ -n "${EXPECTED_PG_MAJOR:-}" && "$EXPECTED_PG_MAJOR" != "$PG_MAJOR" ]]; then
+        echo "image PostgreSQL major ${PG_MAJOR} does not match the chart's postgres.majorVersion ${EXPECTED_PG_MAJOR}" >&2
+        exit 1
+    fi
+
+    if [[ -f "${PGDATA}/PG_VERSION" ]]; then
+        data_major="$(tr -d '[:space:]' < "${PGDATA}/PG_VERSION")"
+        if [[ "$data_major" != "$PG_MAJOR" ]]; then
+            echo "data directory PostgreSQL major ${data_major} does not match image major ${PG_MAJOR}" >&2
+            exit 1
+        fi
+    else
+        old_version_files="$(find "$(dirname "$PGDATA")" -mindepth 2 -maxdepth 2 -type f -name PG_VERSION -print)"
+        if [[ -n "$old_version_files" ]]; then
+            echo "major upgrade required: PostgreSQL ${PG_MAJOR} image cannot start on existing ${old_version_files}" >&2
+            echo "run the database major-upgrade Job before starting this image" >&2
+            exit 1
+        fi
+    fi
+fi
+
 chmod u+rwx "$PGDATA" || echo "Warning: Lack of permissions on data directory!"
 chmod go-rwx "$PGDATA" || echo "Warning: Lack of permissions on data directory!"
 

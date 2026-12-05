@@ -14,7 +14,7 @@ spec:
   timeZone: Etc/UTC
   concurrencyPolicy: Forbid
   startingDeadlineSeconds: {{ .Values.cronjob.startingDeadlineSeconds }}
-  suspend: {{ .Values.walG.restore.enabled }}
+  suspend: {{ or .Values.walG.restore.enabled .Values.upgrade.enabled }}
   failedJobsHistoryLimit: 1
   successfulJobsHistoryLimit: 1
   jobTemplate:

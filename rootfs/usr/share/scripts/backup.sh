@@ -5,6 +5,11 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=rootfs/usr/share/scripts/wal-g/env.sh
 source "${SCRIPT_DIR}/wal-g/env.sh"
 
+if [[ -n "${EXPECTED_PG_MAJOR:-}" && "${EXPECTED_PG_MAJOR}" != "${PG_MAJOR:-}" ]]; then
+    echo "backup image PostgreSQL major ${PG_MAJOR:-} does not match the chart's postgres.majorVersion ${EXPECTED_PG_MAJOR}" >&2
+    exit 1
+fi
+
 export PGHOST="drycc-database"
 export PGPORT="5432"
 export PGUSER="${DRYCC_DATABASE_REPLICATOR}"
@@ -40,6 +45,12 @@ import os
 import sys
 
 before_names = set(json.loads(os.environ["BEFORE_BACKUP_NAMES"]))
+pg_major = os.environ.get("PG_MAJOR", "")
+if not pg_major.isdigit():
+    raise ValueError("PG_MAJOR must be a numeric PostgreSQL major version")
+pg_major = int(pg_major)
+version_lower = pg_major * 10000
+version_upper = version_lower + 10000
 backups = json.load(sys.stdin)
 if not isinstance(backups, list):
     raise ValueError("WAL-G backup-list must return a JSON array")
@@ -63,19 +74,20 @@ for backup in backups:
     if (
         not isinstance(pg_version, int)
         or isinstance(pg_version, bool)
-        or not 180000 <= pg_version < 190000
+        or not version_lower <= pg_version < version_upper
     ):
         continue
     completed.append((name, finish_time))
 if not completed:
     raise ValueError(
         "no previously unseen WAL-G backup has a valid finish_time and "
-        "PostgreSQL 18 numeric pg_version (180000-189999)"
+        f"PostgreSQL {pg_major} numeric pg_version "
+        f"({version_lower}-{version_upper - 1})"
     )
 for name, finish_time in completed:
     print(
         f"Completed new WAL-G backup {name} at {finish_time} "
-        "(PostgreSQL 18 numeric pg_version)"
+        f"(PostgreSQL {pg_major} numeric pg_version)"
     )
 ' <<<"${after_list}"
 

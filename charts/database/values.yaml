@@ -5,6 +5,25 @@ imageRegistry: "registry.drycc.cc"
 
 replicas: 3
 
+# PostgreSQL version packaged by the selected database image. Keep this in sync
+# with the image's PG_MAJOR build argument; the WAL-G prefix and upgrade guards
+# use it before the image can be inspected.
+postgres:
+  majorVersion: 18
+  minorVersion: 6
+
+# Offline major-version upgrade mode. When enabled, the StatefulSet is scaled
+# to zero and one Job upgrades the primary PVC. The operator must ensure the
+# primary PVC is the ordinal-0 claim before enabling this mode.
+upgrade:
+  enabled: false
+  # Minor version of the source image's PostgreSQL stack, used by install-stack
+  # in the upgrade Job (for example, "6" for PostgreSQL 18.6).
+  sourceMinor: ""
+  primaryPVC: "database-data-drycc-database-0"
+  method: link # link, copy, or clone
+  activeDeadlineSeconds: 7200
+
 ## Enable diagnostic mode
 ##
 diagnosticMode:

@@ -234,6 +234,94 @@ class ChartTests(unittest.TestCase):
         ):
             self.assertNotIn(name, env)
 
+    def test_walg_prefix_uses_the_declared_postgres_major_version(self):
+        rendered = render_chart({"postgres.majorVersion": "19"})
+
+        self.assertEqual(
+            _database_env(rendered).get("WALG_S3_PREFIX"),
+            "s3://database/drycc/drycc-database/pg19",
+        )
+
+    def test_major_upgrade_is_opt_in(self):
+        self.assertEqual(_resources(self.default_rendered, "Job"), [])
+        self.assertEqual(self.stateful_set["spec"]["replicas"], 3)
+
+    def test_major_upgrade_stops_database_pods_and_renders_one_job(self):
+        rendered = render_chart(
+            {
+                "postgres.majorVersion": "19",
+                "upgrade.enabled": "true",
+                "persistence.enabled": "true",
+                "upgrade.sourceMinor": "6",
+                "upgrade.primaryPVC": "database-data-drycc-database-0",
+            }
+        )
+
+        stateful_set = _resource(rendered, "StatefulSet")
+        self.assertEqual(stateful_set["spec"]["replicas"], 0)
+
+        jobs = _resources(rendered, "Job")
+        self.assertEqual(len(jobs), 1)
+        job = jobs[0]
+        self.assertTrue(
+            job["metadata"]["name"].startswith("drycc-database-pg-upgrade-")
+        )
+        self.assertEqual(job["spec"]["backoffLimit"], 0)
+
+        pod_spec = job["spec"]["template"]["spec"]
+        self.assertEqual(pod_spec["restartPolicy"], "Never")
+        data_volume = next(
+            volume for volume in pod_spec["volumes"] if volume["name"] == "data"
+        )
+        self.assertEqual(
+            data_volume["persistentVolumeClaim"]["claimName"],
+            "database-data-drycc-database-0",
+        )
+
+        prepare = pod_spec["initContainers"][0]
+        self.assertEqual(prepare["name"], "prepare-old")
+        self.assertIn("/usr/share/scripts/pg-upgrade/prepare.sh", prepare["command"])
+
+        upgrade = pod_spec["containers"][0]
+        self.assertEqual(upgrade["name"], "upgrade")
+        self.assertIn("/usr/share/scripts/pg-upgrade/run.sh", upgrade["command"])
+
+    def test_major_upgrade_requires_persistence(self):
+        with self.assertRaises(RuntimeError) as caught:
+            render_chart(
+                {
+                    "upgrade.enabled": "true",
+                    "persistence.enabled": "false",
+                }
+            )
+
+        self.assertIn("persistence.enabled", str(caught.exception))
+
+    def test_major_upgrade_requires_a_source_minor(self):
+        with self.assertRaises(RuntimeError) as caught:
+            render_chart(
+                {
+                    "upgrade.enabled": "true",
+                    "persistence.enabled": "true",
+                    "upgrade.primaryPVC": "database-data-drycc-database-0",
+                }
+            )
+
+        self.assertIn("upgrade.sourceMinor", str(caught.exception))
+
+    def test_major_upgrade_requires_a_primary_pvc(self):
+        with self.assertRaises(RuntimeError) as caught:
+            render_chart(
+                {
+                    "upgrade.enabled": "true",
+                    "persistence.enabled": "true",
+                    "upgrade.sourceMinor": "6",
+                    "upgrade.primaryPVC": "",
+                }
+            )
+
+        self.assertIn("upgrade.primaryPVC", str(caught.exception))
+
     def test_storage_region_is_opt_in_for_database_and_backup(self):
         for label, values in (
             ("default", {}),
@@ -360,6 +448,20 @@ class ChartTests(unittest.TestCase):
         customized_job = customized_spec["jobTemplate"]["spec"]
         self.assertEqual(customized_job.get("activeDeadlineSeconds"), 456)
         self.assertEqual(customized_job.get("backoffLimit"), 2)
+
+    def test_backup_cronjob_is_suspended_during_major_upgrade(self):
+        rendered = render_chart(
+            {
+                "upgrade.enabled": "true",
+                "persistence.enabled": "true",
+                "upgrade.sourceMinor": "6",
+                "upgrade.primaryPVC": "database-data-drycc-database-0",
+            }
+        )
+
+        self.assertEqual(
+            _resource(rendered, "CronJob")["spec"].get("suspend"), True
+        )
 
     def test_backup_cronjob_is_suspended_during_restore(self):
         rendered = render_chart(

@@ -196,6 +196,7 @@ class BackupScriptTests(unittest.TestCase):
             "DRYCC_DATABASE_REPLICATOR": "standby",
             "DRYCC_DATABASE_REPLICATOR_PASSWORD": "replicator-password",
             "WALG_S3_PREFIX": "s3://database-backups/target/cluster-a/pg18",
+            "PG_MAJOR": "18",
             "RETAIN_FULL_BACKUPS": "7",
             "WALG_CALL_LOG": str(self.call_log),
             "FAKE_WALG_BEFORE_JSON": json.dumps([self.old_backup]),
@@ -304,6 +305,25 @@ class BackupScriptTests(unittest.TestCase):
                         for argv in self.walg_argv()
                     )
                 )
+
+    def test_backup_uses_the_declared_postgresql_major_version_range(self):
+        result = self.run_backup(
+            {
+                "PG_MAJOR": "19",
+                "FAKE_WALG_AFTER_JSON": json.dumps(
+                    [
+                        self.old_backup,
+                        {**self.new_backup, "pg_version": 190006},
+                    ]
+                ),
+            }
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(
+            "Completed new WAL-G backup",
+            result.stdout,
+        )
 
     def test_backup_rejects_invalid_postgresql_server_version_num(self):
         missing_pg_version = {
@@ -613,6 +633,7 @@ class WalgScriptTests(unittest.TestCase):
         environment.update(
             {
                 "PGDATA": str(self.root / "pgdata"),
+                "PG_MAJOR": "18",
                 "LANG": "C.UTF-8",
                 "PATRONI_KUBERNETES_POD_IP": "10.244.1.8",
                 "DRYCC_DATABASE_SUPERUSER": "postgres",
@@ -1238,6 +1259,33 @@ class WalgScriptTests(unittest.TestCase):
             hba.count("host replication standby 10.10.0.0/16 scram-sha-256"), 1
         )
         self.assertEqual(len([rule for rule in hba if "replication" in rule]), 2)
+
+    def test_entrypoint_refuses_a_new_major_when_only_old_data_exists(self):
+        old_data = self.root / "18"
+        old_data.mkdir()
+        (old_data / "PG_VERSION").write_text("18", encoding="utf-8")
+
+        result = self.run_entrypoint(
+            {
+                "PGDATA": str(self.root / "19"),
+                "PG_MAJOR": "19",
+            }
+        )
+
+        self.assertNotEqual(result.returncode, 0, result.stderr)
+        self.assertIn("major upgrade required", result.stderr)
+
+    def test_entrypoint_refuses_when_declared_and_image_majors_disagree(self):
+        result = self.run_entrypoint(
+            {
+                "PGDATA": str(self.root / "19"),
+                "PG_MAJOR": "19",
+                "EXPECTED_PG_MAJOR": "18",
+            }
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("does not match", result.stderr)
 
     def test_entrypoint_reconciles_complete_live_pg_hba(self):
         base_rules = [
