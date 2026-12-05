@@ -42,6 +42,8 @@ SOURCE_TIMEOUT = 600
 BACKUP_TIMEOUT = 900
 ARCHIVER_TIMEOUT = 180
 POLL_INTERVAL = 2
+S3_READINESS_RETRY_SECONDS = 2
+S3_READINESS_TIMEOUT_SECONDS = 120
 COMMAND_TIMEOUT = 30
 CLEANUP_TIMEOUT = 120
 MAX_FAILOVER_LAG_BYTES = 1048576
@@ -837,6 +839,41 @@ class E2EHarness:
                 {"name": "AWS_EC2_METADATA_DISABLED", "value": "true"},
             ]
         )
+        container = {
+            "name": "s3-client",
+            "image": S3_CLIENT_IMAGE.split("@", 1)[0],
+            "imagePullPolicy": "IfNotPresent",
+        }
+        if phase == "readiness":
+            attempts = S3_READINESS_TIMEOUT_SECONDS // S3_READINESS_RETRY_SECONDS
+            script = "\n".join(
+                [
+                    "set -eu",
+                    "attempt=0",
+                    f'while [ "$attempt" -lt {attempts} ]; do',
+                    '  if aws --endpoint-url "$S3_ENDPOINT" s3api list-buckets '
+                    ">/dev/null 2>&1; then",
+                    "    exit 0",
+                    "  fi",
+                    "  attempt=$((attempt + 1))",
+                    f"  sleep {S3_READINESS_RETRY_SECONDS}",
+                    "done",
+                    f'echo "S3 endpoint did not become ready within '
+                    f'{S3_READINESS_TIMEOUT_SECONDS} seconds" >&2',
+                    "exit 1",
+                ]
+            )
+            secret_environment.append(
+                {"name": "S3_ENDPOINT", "value": self._storage_endpoint()}
+            )
+            container["command"] = ["/bin/sh", "-c", script]
+        else:
+            container["args"] = [
+                "--endpoint-url",
+                self._storage_endpoint(),
+                *arguments,
+            ]
+        container["env"] = secret_environment
         job = {
             "apiVersion": "batch/v1",
             "kind": "Job",
@@ -847,19 +884,7 @@ class E2EHarness:
                     "spec": {
                         "automountServiceAccountToken": False,
                         "restartPolicy": "Never",
-                        "containers": [
-                            {
-                                "name": "s3-client",
-                                "image": S3_CLIENT_IMAGE.split("@", 1)[0],
-                                "imagePullPolicy": "IfNotPresent",
-                                "args": [
-                                    "--endpoint-url",
-                                    self._storage_endpoint(),
-                                    *arguments,
-                                ],
-                                "env": secret_environment,
-                            }
-                        ],
+                        "containers": [container],
                     }
                 },
             },

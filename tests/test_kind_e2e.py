@@ -1005,6 +1005,7 @@ class SourceScenario:
         }
         self.pod_cidr = "10.244.0.0/16"
         self.failed_s3_jobs = set()
+        self.readiness_pending_polls = 0
         self.empty_bucket_output = "0\n"
         self.backup_created = False
         self.backup_list_calls = 0
@@ -1163,17 +1164,21 @@ class SourceScenario:
             None,
         )
         if storage_phase is not None:
-            status = (
-                {
-                    "failed": 1,
-                    "conditions": [{"type": "Failed", "status": "True"}],
-                }
-                if storage_phase in self.failed_s3_jobs
-                else {
-                    "succeeded": 1,
-                    "conditions": [{"type": "Complete", "status": "True"}],
-                }
-            )
+            if storage_phase == "readiness" and self.readiness_pending_polls > 0:
+                self.readiness_pending_polls -= 1
+                status = {"active": 1}
+            else:
+                status = (
+                    {
+                        "failed": 1,
+                        "conditions": [{"type": "Failed", "status": "True"}],
+                    }
+                    if storage_phase in self.failed_s3_jobs
+                    else {
+                        "succeeded": 1,
+                        "conditions": [{"type": "Complete", "status": "True"}],
+                    }
+                )
             image = kind_e2e.S3_CLIENT_IMAGE.split("@", 1)[0]
             container_name = "s3-client"
         else:
@@ -2234,15 +2239,109 @@ class SourceBackupOrchestrationTests(unittest.TestCase):
             for name, _ in job_documents
         ]
         self.assertEqual(phases, ["readiness", "create-bucket", "head-bucket", "verify-empty"])
-        create_job = next(document for name, document in job_documents if "create-bucket" in name)
-        create_args = create_job["spec"]["template"]["spec"]["containers"][0]["args"]
-        self.assertIn("create-bucket", create_args)
-        self.assertIn(scenario.config.run_id, create_args)
-        self.assertNotIn("create_bucket", json.dumps(create_job))
+        endpoint = scenario.harness._storage_endpoint()
+        jobs = {phase: document for (name, document), phase in zip(job_documents, phases)}
+        readiness_job = jobs["readiness"]
+        readiness_pod_spec = readiness_job["spec"]["template"]["spec"]
+        readiness_container = readiness_pod_spec["containers"][0]
+        readiness_command = " ".join(readiness_container["command"])
+        self.assertEqual(
+            readiness_container["image"], kind_e2e.S3_CLIENT_IMAGE.split("@", 1)[0]
+        )
+        self.assertEqual(readiness_container["imagePullPolicy"], "IfNotPresent")
+        self.assertFalse(readiness_pod_spec["automountServiceAccountToken"])
+        self.assertEqual(readiness_pod_spec["restartPolicy"], "Never")
+        self.assertEqual(
+            readiness_job["metadata"]["namespace"], scenario.config.storage_namespace
+        )
+        self.assertEqual(
+            kind_e2e.S3_READINESS_TIMEOUT_SECONDS,
+            120,
+        )
+        self.assertIn(
+            'aws --endpoint-url "$S3_ENDPOINT" s3api list-buckets',
+            readiness_command,
+        )
+        self.assertIn(
+            f"-lt {kind_e2e.S3_READINESS_TIMEOUT_SECONDS // kind_e2e.S3_READINESS_RETRY_SECONDS}",
+            readiness_command,
+        )
+        self.assertIn(f"sleep {kind_e2e.S3_READINESS_RETRY_SECONDS}", readiness_command)
+        self.assertIn("exit 1", readiness_command)
+        self.assertNotIn("--endpoint-url", readiness_container.get("args", []))
+        readiness_env = {entry["name"]: entry for entry in readiness_container["env"]}
+        self.assertEqual(
+            readiness_env["S3_ENDPOINT"], {"name": "S3_ENDPOINT", "value": endpoint}
+        )
+        self.assertNotIn("valueFrom", readiness_env["S3_ENDPOINT"])
+        for variable in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"):
+            self.assertEqual(
+                readiness_env[variable]["valueFrom"]["secretKeyRef"]["name"],
+                "walg-e2e-s3-credentials",
+            )
+        expected_one_shot = {
+            "create-bucket": ["s3api", "create-bucket", "--bucket", scenario.config.run_id],
+            "head-bucket": ["s3api", "head-bucket", "--bucket", scenario.config.run_id],
+        }
+        for phase in ("create-bucket", "head-bucket"):
+            document = jobs[phase]
+            container = document["spec"]["template"]["spec"]["containers"][0]
+            self.assertEqual(
+                container["args"],
+                ["--endpoint-url", endpoint, *expected_one_shot[phase]],
+            )
+            self.assertNotIn("command", container)
+            names = {entry["name"] for entry in container["env"]}
+            self.assertNotIn("S3_ENDPOINT", names)
+            self.assertEqual(document["spec"]["backoffLimit"], 0)
+        verify_container = jobs["verify-empty"]["spec"]["template"]["spec"]["containers"][0]
+        self.assertEqual(
+            verify_container["args"],
+            [
+                "--endpoint-url",
+                endpoint,
+                "s3api",
+                "list-objects-v2",
+                "--bucket",
+                scenario.config.run_id,
+                "--query",
+                "length(Contents || `[]`)",
+                "--output",
+                "text",
+            ],
+        )
+        self.assertNotIn("command", verify_container)
+        self.assertEqual(jobs["verify-empty"]["spec"]["backoffLimit"], 0)
+        self.assertEqual(jobs["readiness"]["spec"]["backoffLimit"], 0)
+        self.assertNotIn("create_bucket", json.dumps(readiness_job))
         credentials = list(secret["stringData"].values())
         for credential in credentials:
             self.assertIn(credential, scenario.harness.sensitive_values)
             self.assertNotIn(credential, repr(scenario.runner.calls))
+            self.assertNotIn(credential, json.dumps(jobs["readiness"]))
+            self.assertNotIn(credential, json.dumps(jobs["create-bucket"]))
+
+    def test_s3_readiness_retries_transient_listener_race_and_continues(self):
+        scenario = self.scenario()
+        scenario.readiness_pending_polls = 1
+        original_poll = scenario.harness._poll
+        scenario.harness._poll = lambda description, probe, *, timeout: original_poll(
+            description, probe, timeout=timeout, interval=0
+        )
+
+        scenario.harness.create_cluster_and_storage()
+
+        self.assertTrue(scenario.harness._storage_ready)
+        applied = [
+            Path(call["args"][call["args"].index("--filename") + 1]).name
+            for call in scenario.runner.calls
+            if call["args"][1:2] == ["apply"]
+        ]
+        for phase in ("readiness", "create-bucket", "head-bucket", "verify-empty"):
+            self.assertTrue(
+                any(name.endswith("-s3-" + phase + ".json") for name in applied),
+                phase,
+            )
 
     def test_s3_readiness_failure_stops_before_bucket_creation_or_source(self):
         scenario = self.scenario()
@@ -2250,9 +2349,16 @@ class SourceBackupOrchestrationTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "readiness|failed"):
             scenario.harness.create_cluster_and_storage()
 
-        self.assertFalse(
-            any("create-bucket" in path.name for path in scenario.config.work_directory.iterdir())
+        self.assertTrue(
+            any("readiness" in path.name for path in scenario.config.work_directory.iterdir())
         )
+        for phase in ("create-bucket", "head-bucket", "verify-empty"):
+            self.assertFalse(
+                any(
+                    phase in path.name
+                    for path in scenario.config.work_directory.iterdir()
+                )
+            )
         self.assertFalse(any(call["args"][0] == "helm" for call in scenario.runner.calls))
         self.assert_no_restore_or_later_backup_step(scenario)
 
