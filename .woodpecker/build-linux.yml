@@ -33,3 +33,4 @@ steps:
 
 depends_on:
 - test-linux
+- e2e-linux

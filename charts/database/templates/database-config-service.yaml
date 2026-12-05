@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: drycc-database-config
+  labels:
+    app: drycc-database
+    cluster-name: drycc-database
+spec:
+  clusterIP: None

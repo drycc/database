@@ -1,0 +1,22 @@
+labels:
+  type: exec
+  platform: linux/amd64
+
+steps:
+- name: e2e-linux
+  image: bash
+  commands:
+  - make test-e2e
+  environment:
+    CODENAME:
+      from_secret: codename
+    DEV_REGISTRY:
+      from_secret: dev_registry
+  when:
+    event:
+    - push
+    - tag
+    - cron
+
+depends_on:
+- test-linux

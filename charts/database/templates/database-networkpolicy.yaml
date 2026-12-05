@@ -10,4 +10,16 @@ spec:
   - Ingress
   ingress:
   - from:
+    - podSelector:
+        matchLabels:
+          app: drycc-database
+    ports:
+    - protocol: TCP
+      port: 8008
+  - from:
     - podSelector: {}
+    ports:
+    - protocol: TCP
+      port: 5432
+    - protocol: TCP
+      port: 9187

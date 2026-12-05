@@ -6,10 +6,12 @@ SHORT_NAME := database
 DRYCC_REGISTRY ?= ${DEV_REGISTRY}
 IMAGE_PREFIX ?= drycc
 PLATFORM ?= linux/amd64,linux/arm64
+E2E_TIMEOUT ?= 45m
+E2E_KILL_AFTER ?= 5m
 
 include versioning.mk
 
-SHELL_SCRIPTS = $(wildcard rootfs/usr/share/scripts/patroni/*)
+SHELL_SCRIPTS = $(shell find rootfs -type f -print)
 
 # The following variables describe the containerized development environment
 # and other build options
@@ -31,4 +33,13 @@ test: test-style
 test-style:
 	${DEV_ENV_CMD} shellcheck $(SHELL_SCRIPTS)
 
-.PHONY: all podman-build podman-push test
+test-unit:
+	python3 -m unittest discover -s tests -v
+
+test-e2e:
+	@command -v timeout >/dev/null 2>&1 && \
+		timeout --version 2>/dev/null | grep -q 'GNU coreutils' || \
+		{ echo "GNU timeout (coreutils) is required for test-e2e" >&2; exit 1; }
+	PYTHONDONTWRITEBYTECODE=1 timeout --signal=INT --kill-after=$(E2E_KILL_AFTER) $(E2E_TIMEOUT) python3 tests/kind_e2e.py
+
+.PHONY: all podman-build podman-push test test-unit test-e2e

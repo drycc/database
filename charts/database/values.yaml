@@ -47,6 +47,8 @@ podAntiAffinityPreset:
 debug: "false"
 # Patroni pg_ctl timeout
 timeout: "1200"
+patroni:
+  bypassApiService: false
 
 # The following parameters will no longer use the built-in storage component.
 storageBucket: "database"
@@ -54,14 +56,36 @@ storageEndpoint: ""
 storageAccesskey: ""
 storageSecretkey: ""
 storagePathStyle: "true"
+# Optional AWS signing region. Empty lets the WAL-G wrapper use AWS_REGION or us-east-1.
+storageRegion: ""
 
 storage:
   enabled: true
 
+walG:
+  enabled: true
+  # Current cluster repository; empty derives bucket/namespace/scope/PG major.
+  prefix: ""
+  retainFullBackups: 30
+  walPushTimeout: "60s"
+  walFetchTimeout: "60s"
+  # Empty preserves the existing database-member replication rule. Set this to
+  # the backup CronJob client CIDR when it differs. WARNING: 0.0.0.0/0 or ::/0
+  # is a deliberate, unrestricted administrator override, not a safe default.
+  replicationCidr: ""
+  restore:
+    enabled: false
+    sourcePrefix: ""
+    backupName: "LATEST"
+    # Must include Z or an explicit numeric timezone offset when set.
+    targetTime: ""
+
 cronjob:
   enabled: true
   scheduleCronJob: "0 3 * * *"
-  retainBackupsAge: 30d
+  startingDeadlineSeconds: 600
+  activeDeadlineSeconds: 21600
+  backoffLimit: 1
 
 # Service
 service:

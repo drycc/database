@@ -1,4 +1,5 @@
-{{- if .Values.cronjob.enabled }}
+{{- if and .Values.cronjob.enabled .Values.walG.enabled }}
+{{- include "database.validateWalg" . }}
 apiVersion: {{ include "common.capabilities.cronjob.apiVersion" . }}
 kind: CronJob
 metadata:
@@ -10,20 +11,27 @@ metadata:
 
 spec:
   schedule: "{{ .Values.cronjob.scheduleCronJob }}"
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: {{ .Values.cronjob.startingDeadlineSeconds }}
+  suspend: {{ .Values.walG.restore.enabled }}
   failedJobsHistoryLimit: 1
   successfulJobsHistoryLimit: 1
   jobTemplate:
     spec:
+      activeDeadlineSeconds: {{ .Values.cronjob.activeDeadlineSeconds }}
+      backoffLimit: {{ .Values.cronjob.backoffLimit }}
       template:
         spec:
-          restartPolicy: OnFailure              
-          containers:         
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          containers:
           - name: drycc-database-cronjob-backup
             image: {{.Values.imageRegistry}}/{{.Values.imageOrg}}/database:{{.Values.imageTag}}
             imagePullPolicy: {{.Values.imagePullPolicy}}
             command:
             - init-stack
-            args:  
+            args:
             - /usr/share/scripts/backup.sh
-            {{- include "database.envs" . | indent 12 }}
+            {{- include "database.backupEnvs" . | indent 12 }}
 {{- end -}}
