@@ -50,6 +50,7 @@ install-stack postgresql "${source_major}.${source_minor}"
 # pg_controldata resolve to the source installation for the rest of this script.
 if command -v init-stack >/dev/null 2>&1; then
     set +u
+    # shellcheck source=/dev/null
     . "$(command -v init-stack)"
     set -u
 fi
